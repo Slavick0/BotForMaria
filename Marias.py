@@ -18,7 +18,8 @@ from aiogram.types import (
     CallbackQuery,
 )
 
-BOT_TOKEN = "9169800951:AAGZDLgj8XtXvFfWCRBnuFsoCtrQH_pWbpo"
+import os
+BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = 5670187843
 DB_PATH = "bot.db"
 
