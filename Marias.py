@@ -52,6 +52,8 @@ def db_query(sql: str, params: tuple = ()):
 
 
 def init_db() -> None:
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    print(f"Инициализация БД: {DB_PATH}")
     with closing(get_conn()) as conn:
         conn.executescript(
             """
@@ -94,6 +96,7 @@ def init_db() -> None:
             (ADMIN_ID, None, "admin"),
         )
         conn.commit()
+    print(f"БД готова: {DB_PATH} ({os.path.getsize(DB_PATH)} байт)")
 
 
 def ensure_user(user_id: int, username, full_name: str) -> None:
@@ -282,10 +285,6 @@ def event_card_text(event) -> str:
 
 
 def build_regs_view(event_id: int):
-    """Возвращает (event, text, keyboard_or_None) для списка записавшихся.
-
-    Нумерация всегда актуальная: 1, 2, 3...
-    """
     event = get_event(event_id)
     if not event:
         return None, None, None
@@ -812,18 +811,15 @@ async def cb_unreg(callback: CallbackQuery):
     full_name = row[0]["full_name"]
     delete_registration(event_id, target_id)
 
-    # Перерисовываем список на месте: нумерация и кнопки обновляются
     _, new_text, new_kb = build_regs_view(event_id)
     try:
         await callback.message.edit_text(new_text, reply_markup=new_kb)
     except Exception:
-        # На случай, если сообщение не изменилось или уже недоступно
         try:
             await callback.message.answer(new_text, reply_markup=new_kb)
         except Exception:
             pass
 
-    # Уведомление удалённому пользователю
     try:
         await callback.bot.send_message(
             target_id,
@@ -1081,6 +1077,14 @@ async def main():
     finally:
         await set_bot_status(bot, working=False)
         await bot.session.close()
+        # Сбрасываем WAL в основной файл bot.db, чтобы данные не потерялись
+        try:
+            with closing(get_conn()) as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn.commit()
+            print("WAL checkpoint выполнен.")
+        except Exception as e:
+            print(f"wal_checkpoint failed: {e}")
         print("Бот остановлен.")
 
 
