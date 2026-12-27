@@ -33,9 +33,9 @@ DB_PATH = os.path.join(BASE_DIR, "bot.db")
 def get_conn() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")      # параллельное чтение + запись
-    conn.execute("PRAGMA synchronous=NORMAL")    # быстрее, безопасно для бота
-    conn.execute("PRAGMA busy_timeout=5000")     # ждать блокировку до 5 сек
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=5000")
     return conn
 
 
@@ -85,11 +85,9 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at);
             """
         )
-        # Миграция для старых БД: добавляем колонку photo_file_id
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(events)").fetchall()]
         if "photo_file_id" not in cols:
             conn.execute("ALTER TABLE events ADD COLUMN photo_file_id TEXT")
-        # Стартовый администратор
         conn.execute(
             "INSERT INTO users(user_id, username, full_name, is_admin) "
             "VALUES (?,?,?,1) ON CONFLICT(user_id) DO UPDATE SET is_admin=1",
@@ -122,7 +120,6 @@ def get_events():
 
 
 def get_events_with_counts():
-    """Список мероприятий с числом записавшихся — один запрос вместо N+1."""
     return db_query(
         "SELECT e.*, COUNT(r.id) AS reg_count "
         "FROM events e LEFT JOIN registrations r ON r.event_id = e.id "
@@ -168,11 +165,21 @@ def delete_registration(event_id: int, user_id: int) -> bool:
         return cur.rowcount > 0
 
 
+def delete_event(event_id: int) -> None:
+    """Удаляет мероприятие и все записи на него."""
+    with closing(get_conn()) as conn:
+        conn.execute("DELETE FROM registrations WHERE event_id=?", (event_id,))
+        conn.execute("DELETE FROM events WHERE id=?", (event_id,))
+        conn.commit()
+
+
 # ---------- КНОПКИ ----------
 BTN_EVENTS = "📅 Мероприятия"
 BTN_SIGNUP = "✍️ Записаться"
 BTN_LEAVE = "🚪 Выйти из мероприятия"
 BTN_NEW_EVENT = "➕ Создать мероприятие"
+BTN_EDIT_EVENT = "✏️ Изменить мероприятие"
+BTN_DELETE_EVENT = "🗑 Удалить мероприятие"
 BTN_REGS = "📋 Записавшиеся"
 BTN_MAKE_ADMIN = "👑 Назначить админа"
 BTN_ADMINS = "👥 Админы"
@@ -188,7 +195,8 @@ def main_kb(user_id: int) -> ReplyKeyboardMarkup:
         [KeyboardButton(text=BTN_LEAVE)],
     ]
     if is_admin(user_id):
-        rows.append([KeyboardButton(text=BTN_NEW_EVENT), KeyboardButton(text=BTN_REGS)])
+        rows.append([KeyboardButton(text=BTN_NEW_EVENT), KeyboardButton(text=BTN_EDIT_EVENT)])
+        rows.append([KeyboardButton(text=BTN_DELETE_EVENT), KeyboardButton(text=BTN_REGS)])
         rows.append([KeyboardButton(text=BTN_MAKE_ADMIN), KeyboardButton(text=BTN_ADMINS)])
     rows.append([KeyboardButton(text=BTN_HELP)])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
@@ -218,8 +226,29 @@ def contact_kb() -> ReplyKeyboardMarkup:
     )
 
 
+def events_picker_kb(prefix: str) -> InlineKeyboardMarkup:
+    rows = get_events()
+    kb = [
+        [
+            InlineKeyboardButton(
+                text=f"#{r['id']} {r['title']}",
+                callback_data=f"{prefix}:{r['id']}",
+            )
+        ]
+        for r in rows
+    ]
+    kb.append([InlineKeyboardButton(text="⬅️ Закрыть", callback_data="cancel_inline")])
+    return InlineKeyboardMarkup(inline_keyboard=kb)
+
+
 # ---------- СОСТОЯНИЯ ----------
 class NewEvent(StatesGroup):
+    title = State()
+    description = State()
+    photo = State()
+
+
+class EditEvent(StatesGroup):
     title = State()
     description = State()
     photo = State()
@@ -238,8 +267,6 @@ router = Router()
 
 
 def event_card_text(event) -> str:
-    """Текст карточки мероприятия (для текста или подписи к фото)."""
-    # reg_count приходит из get_events_with_counts(); иначе считаем вручную
     try:
         cnt = event["reg_count"]
     except (KeyError, IndexError):
@@ -250,7 +277,6 @@ def event_card_text(event) -> str:
         lines.append(event["description"])
     lines.append(f"Записалось: {cnt}")
     text = "\n".join(lines)
-    # Ограничение длины подписи к фото — 1024 символа
     if len(text) > 1020:
         text = text[:1017] + "…"
     return text
@@ -283,6 +309,15 @@ async def cmd_cancel(message: Message, state: FSMContext):
     )
 
 
+@router.callback_query(F.data == "cancel_inline")
+async def cb_cancel_inline(callback: CallbackQuery):
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.answer("Отменено")
+
+
 # =========================================================
 #  КНОПКИ МЕНЮ (регистрируются до FSM-хендлеров!)
 # =========================================================
@@ -300,6 +335,8 @@ async def btn_help(message: Message, state: FSMContext):
         text += (
             "\nДля администраторов:\n"
             "• ➕ Создать мероприятие (можно добавить фото)\n"
+            "• ✏️ Изменить мероприятие — название, описание, фото\n"
+            "• 🗑 Удалить мероприятие — вместе со всеми записями\n"
             "• 📋 Записавшиеся — список записавшихся и удаление\n"
             "• 👑 Назначить админа\n"
             "• 👥 Админы — список администраторов"
@@ -433,6 +470,249 @@ async def new_event_photo(message: Message, state: FSMContext):
     )
 
 
+# -------- Редактирование мероприятия (админ) --------
+@router.message(F.text == BTN_EDIT_EVENT)
+async def btn_edit_event(message: Message, state: FSMContext):
+    await state.clear()
+    if not is_admin(message.from_user.id):
+        await message.answer(
+            "⛔ Только администратор может изменять мероприятия.",
+            reply_markup=main_kb(message.from_user.id),
+        )
+        return
+    rows = get_events()
+    if not rows:
+        await message.answer(
+            "Мероприятий пока нет.",
+            reply_markup=main_kb(message.from_user.id),
+        )
+        return
+    await message.answer(
+        "Выберите мероприятие для изменения:",
+        reply_markup=events_picker_kb("edit_event"),
+    )
+
+
+@router.callback_query(F.data.startswith("edit_event:"))
+async def cb_edit_event(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Только администратор.", show_alert=True)
+        return
+    event_id = int(callback.data.split(":")[1])
+    event = get_event(event_id)
+    if not event:
+        await callback.answer("Мероприятие не найдено.", show_alert=True)
+        return
+    desc_preview = (event["description"] or "—")
+    if len(desc_preview) > 200:
+        desc_preview = desc_preview[:200] + "…"
+    photo_status = "есть" if event["photo_file_id"] else "нет"
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="✏️ Изменить название", callback_data=f"edit_title:{event_id}")],
+            [InlineKeyboardButton(text="📄 Изменить описание", callback_data=f"edit_desc:{event_id}")],
+            [InlineKeyboardButton(text="📷 Изменить фото", callback_data=f"edit_photo:{event_id}")],
+            [InlineKeyboardButton(text="⬅️ Закрыть", callback_data="cancel_inline")],
+        ]
+    )
+    await callback.message.answer(
+        f"✏️ Редактирование «{event['title']}»\n\n"
+        f"Описание: {desc_preview}\n"
+        f"Фото: {photo_status}",
+        reply_markup=kb,
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("edit_title:"))
+async def cb_edit_title(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Только администратор.", show_alert=True)
+        return
+    event_id = int(callback.data.split(":")[1])
+    event = get_event(event_id)
+    if not event:
+        await callback.answer("Мероприятие не найдено.", show_alert=True)
+        return
+    await state.update_data(event_id=event_id)
+    await state.set_state(EditEvent.title)
+    await callback.message.answer(
+        f"Введите новое название (текущее: «{event['title']}»):",
+        reply_markup=cancel_kb(),
+    )
+    await callback.answer()
+
+
+@router.message(EditEvent.title)
+async def edit_title_save(message: Message, state: FSMContext):
+    title = (message.text or "").strip()
+    if len(title) < 2:
+        await message.answer(
+            "Название слишком короткое. Введите ещё раз:",
+            reply_markup=cancel_kb(),
+        )
+        return
+    data = await state.get_data()
+    db_exec("UPDATE events SET title=? WHERE id=?", (title, data["event_id"]))
+    await state.clear()
+    await message.answer(
+        f"✅ Название изменено на «{title}».",
+        reply_markup=main_kb(message.from_user.id),
+    )
+
+
+@router.callback_query(F.data.startswith("edit_desc:"))
+async def cb_edit_desc(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Только администратор.", show_alert=True)
+        return
+    event_id = int(callback.data.split(":")[1])
+    event = get_event(event_id)
+    if not event:
+        await callback.answer("Мероприятие не найдено.", show_alert=True)
+        return
+    await state.update_data(event_id=event_id)
+    await state.set_state(EditEvent.description)
+    current = event["description"] or "(пусто)"
+    if len(current) > 200:
+        current = current[:200] + "…"
+    await callback.message.answer(
+        f"Введите новое описание (текущее: {current}).\n"
+        f"Или «⏭ Пропустить», чтобы очистить описание.",
+        reply_markup=skip_cancel_kb(),
+    )
+    await callback.answer()
+
+
+@router.message(EditEvent.description)
+async def edit_desc_save(message: Message, state: FSMContext):
+    data = await state.get_data()
+    desc = "" if message.text == BTN_SKIP else (message.text or "").strip()
+    db_exec("UPDATE events SET description=? WHERE id=?", (desc, data["event_id"]))
+    await state.clear()
+    msg = "✅ Описание обновлено." if desc else "✅ Описание очищено."
+    await message.answer(msg, reply_markup=main_kb(message.from_user.id))
+
+
+@router.callback_query(F.data.startswith("edit_photo:"))
+async def cb_edit_photo(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Только администратор.", show_alert=True)
+        return
+    event_id = int(callback.data.split(":")[1])
+    event = get_event(event_id)
+    if not event:
+        await callback.answer("Мероприятие не найдено.", show_alert=True)
+        return
+    await state.update_data(event_id=event_id)
+    await state.set_state(EditEvent.photo)
+    await callback.message.answer(
+        "Отправьте новое фото.\n"
+        "Или «⏭ Пропустить», чтобы удалить текущее фото.",
+        reply_markup=skip_cancel_kb(),
+    )
+    await callback.answer()
+
+
+@router.message(EditEvent.photo)
+async def edit_photo_save(message: Message, state: FSMContext):
+    data = await state.get_data()
+    if message.photo:
+        photo_file_id = message.photo[-1].file_id
+    elif message.text == BTN_SKIP:
+        photo_file_id = None
+    else:
+        await message.answer(
+            "Отправьте фото или нажмите «⏭ Пропустить».",
+            reply_markup=skip_cancel_kb(),
+        )
+        return
+    db_exec(
+        "UPDATE events SET photo_file_id=? WHERE id=?",
+        (photo_file_id, data["event_id"]),
+    )
+    await state.clear()
+    msg = "✅ Фото обновлено." if photo_file_id else "✅ Фото удалено."
+    await message.answer(msg, reply_markup=main_kb(message.from_user.id))
+
+
+# -------- Удаление мероприятия (админ) --------
+@router.message(F.text == BTN_DELETE_EVENT)
+async def btn_delete_event(message: Message, state: FSMContext):
+    await state.clear()
+    if not is_admin(message.from_user.id):
+        await message.answer(
+            "⛔ Только администратор может удалять мероприятия.",
+            reply_markup=main_kb(message.from_user.id),
+        )
+        return
+    rows = get_events()
+    if not rows:
+        await message.answer(
+            "Мероприятий пока нет.",
+            reply_markup=main_kb(message.from_user.id),
+        )
+        return
+    await message.answer(
+        "Выберите мероприятие для удаления:",
+        reply_markup=events_picker_kb("del_event"),
+    )
+
+
+@router.callback_query(F.data.startswith("del_event:"))
+async def cb_del_event(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Только администратор.", show_alert=True)
+        return
+    event_id = int(callback.data.split(":")[1])
+    event = get_event(event_id)
+    if not event:
+        await callback.answer("Мероприятие не найдено.", show_alert=True)
+        return
+    cnt = len(get_registrations(event_id))
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🗑 Да, удалить",
+                    callback_data=f"del_confirm:{event_id}",
+                ),
+                InlineKeyboardButton(text="⬅️ Отмена", callback_data="cancel_inline"),
+            ]
+        ]
+    )
+    await callback.message.answer(
+        f"🗑 Удалить мероприятие «{event['title']}»?\n"
+        f"Записей на нём: {cnt}.\n\n"
+        f"⚠️ Это действие необратимо — все записи также будут удалены.",
+        reply_markup=kb,
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("del_confirm:"))
+async def cb_del_confirm(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Только администратор.", show_alert=True)
+        return
+    event_id = int(callback.data.split(":")[1])
+    event = get_event(event_id)
+    if not event:
+        await callback.answer("Мероприятие не найдено (возможно, уже удалено).", show_alert=True)
+        return
+    title = event["title"]
+    delete_event(event_id)
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.message.answer(
+        f"✅ Мероприятие «{title}» удалено вместе со всеми записями.",
+        reply_markup=main_kb(callback.from_user.id),
+    )
+    await callback.answer("Удалено")
+
+
 # -------- Просмотр записавшихся (админ) + удаление --------
 @router.message(F.text == BTN_REGS)
 async def btn_regs(message: Message, state: FSMContext):
@@ -502,7 +782,6 @@ async def cb_regs(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("unreg:"))
 async def cb_unreg(callback: CallbackQuery):
-    """Админ удаляет пользователя с мероприятия."""
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Только администратор.", show_alert=True)
         return
@@ -753,19 +1032,16 @@ async def make_admin_target(message: Message, state: FSMContext):
 #  СТАТУС БОТА В ОПИСАНИИ (работает / не работает)
 # =========================================================
 async def set_bot_status(bot: Bot, working: bool) -> None:
-    """Меняет описание бота (Bio) в Telegram."""
     if working:
         desc = "✅ Бот работает"
         short = "✅ Работает"
     else:
         desc = "❌ Бот не работает (перезапуск)"
         short = "❌ Не работает"
-
     try:
         await bot.set_my_description(description=desc)
         await bot.set_my_short_description(short_description=short)
     except Exception as e:
-        # Не критично: если не удалось обновить описание — просто логируем
         print(f"Не удалось обновить описание: {e}")
 
 
@@ -777,14 +1053,12 @@ async def main():
     dp.include_router(router)
     await bot.delete_webhook(drop_pending_updates=True)
 
-    # При старте — описание "работает"
     await set_bot_status(bot, working=True)
     print("Бот запущен...")
 
     try:
         await dp.start_polling(bot)
     finally:
-        # При завершении (SIGTERM от timeout) — описание "не работает"
         await set_bot_status(bot, working=False)
         await bot.session.close()
         print("Бот остановлен.")
