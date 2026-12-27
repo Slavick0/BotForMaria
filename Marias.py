@@ -24,7 +24,6 @@ ADMIN_ID = 5670187843
 DB_PATH = "bot.db"
 
 
-
 def get_conn() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -57,6 +56,7 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 title TEXT NOT NULL,
                 description TEXT,
+                photo_file_id TEXT,
                 created_by INTEGER NOT NULL,
                 created_at TEXT NOT NULL
             );
@@ -72,6 +72,10 @@ def init_db() -> None:
             );
             """
         )
+        # Миграция для старых БД: добавляем колонку photo_file_id
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(events)").fetchall()]
+        if "photo_file_id" not in cols:
+            conn.execute("ALTER TABLE events ADD COLUMN photo_file_id TEXT")
         # Стартовый администратор
         conn.execute(
             "INSERT INTO users(user_id, username, full_name, is_admin) "
@@ -115,6 +119,15 @@ def get_registrations(event_id: int):
     )
 
 
+def get_user_registrations(user_id: int):
+    return db_query(
+        "SELECT e.* FROM events e "
+        "JOIN registrations r ON r.event_id = e.id "
+        "WHERE r.user_id=? ORDER BY e.id DESC",
+        (user_id,),
+    )
+
+
 def already_registered(event_id: int, user_id: int) -> bool:
     row = db_query(
         "SELECT 1 FROM registrations WHERE event_id=? AND user_id=?",
@@ -123,9 +136,20 @@ def already_registered(event_id: int, user_id: int) -> bool:
     return bool(row)
 
 
+def delete_registration(event_id: int, user_id: int) -> bool:
+    with closing(get_conn()) as conn:
+        cur = conn.execute(
+            "DELETE FROM registrations WHERE event_id=? AND user_id=?",
+            (event_id, user_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
 # ---------- КНОПКИ ----------
 BTN_EVENTS = "📅 Мероприятия"
 BTN_SIGNUP = "✍️ Записаться"
+BTN_LEAVE = "🚪 Выйти из мероприятия"
 BTN_NEW_EVENT = "➕ Создать мероприятие"
 BTN_REGS = "📋 Записавшиеся"
 BTN_MAKE_ADMIN = "👑 Назначить админа"
@@ -139,6 +163,7 @@ BTN_SHARE_CONTACT = "📱 Поделиться контактом"
 def main_kb(user_id: int) -> ReplyKeyboardMarkup:
     rows = [
         [KeyboardButton(text=BTN_EVENTS), KeyboardButton(text=BTN_SIGNUP)],
+        [KeyboardButton(text=BTN_LEAVE)],
     ]
     if is_admin(user_id):
         rows.append([KeyboardButton(text=BTN_NEW_EVENT), KeyboardButton(text=BTN_REGS)])
@@ -175,6 +200,7 @@ def contact_kb() -> ReplyKeyboardMarkup:
 class NewEvent(StatesGroup):
     title = State()
     description = State()
+    photo = State()
 
 
 class Signup(StatesGroup):
@@ -187,6 +213,20 @@ class MakeAdmin(StatesGroup):
 
 
 router = Router()
+
+
+def event_card_text(event) -> str:
+    """Текст карточки мероприятия (для текста или подписи к фото)."""
+    cnt = len(get_registrations(event["id"]))
+    lines = [f"#{event['id']} — {event['title']}"]
+    if event["description"]:
+        lines.append(event["description"])
+    lines.append(f"Записалось: {cnt}")
+    text = "\n".join(lines)
+    # Ограничение длины подписи к фото — 1024 символа
+    if len(text) > 1020:
+        text = text[:1017] + "…"
+    return text
 
 
 # =========================================================
@@ -226,13 +266,14 @@ async def btn_help(message: Message, state: FSMContext):
         "Пользуйтесь кнопками внизу экрана.\n\n"
         "• 📅 Мероприятия — список всех мероприятий\n"
         "• ✍️ Записаться — записаться на мероприятие\n"
+        "• 🚪 Выйти из мероприятия — отменить свою запись\n"
         "• ❓ Помощь — эта справка\n"
     )
     if is_admin(message.from_user.id):
         text += (
             "\nДля администраторов:\n"
-            "• ➕ Создать мероприятие\n"
-            "• 📋 Записавшиеся — список записавшихся\n"
+            "• ➕ Создать мероприятие (можно добавить фото)\n"
+            "• 📋 Записавшиеся — список записавшихся и удаление\n"
             "• 👑 Назначить админа\n"
             "• 👥 Админы — список администраторов"
         )
@@ -249,14 +290,19 @@ async def btn_events(message: Message, state: FSMContext):
             reply_markup=main_kb(message.from_user.id),
         )
         return
-    lines = ["📅 Мероприятия:"]
     for r in rows:
-        cnt = len(get_registrations(r["id"]))
-        lines.append(f"\n#{r['id']} — {r['title']}")
-        if r["description"]:
-            lines.append(f"   {r['description']}")
-        lines.append(f"   Записалось: {cnt}")
-    await message.answer("\n".join(lines), reply_markup=main_kb(message.from_user.id))
+        caption = event_card_text(r)
+        if r["photo_file_id"]:
+            try:
+                await message.answer_photo(
+                    photo=r["photo_file_id"],
+                    caption=caption,
+                    reply_markup=main_kb(message.from_user.id),
+                )
+            except Exception:
+                await message.answer(caption, reply_markup=main_kb(message.from_user.id))
+        else:
+            await message.answer(caption, reply_markup=main_kb(message.from_user.id))
 
 
 @router.message(F.text == BTN_ADMINS)
@@ -284,7 +330,7 @@ async def btn_admins(message: Message, state: FSMContext):
     await message.answer("\n".join(lines), reply_markup=main_kb(message.from_user.id))
 
 
-# -------- Создание мероприятия --------
+# -------- Создание мероприятия (с фото) --------
 @router.message(F.text == BTN_NEW_EVENT)
 async def btn_new_event(message: Message, state: FSMContext):
     await state.clear()
@@ -317,14 +363,37 @@ async def new_event_title(message: Message, state: FSMContext):
 
 @router.message(NewEvent.description)
 async def new_event_desc(message: Message, state: FSMContext):
-    data = await state.get_data()
     desc = "" if message.text == BTN_SKIP else (message.text or "").strip()
+    await state.update_data(description=desc)
+    await state.set_state(NewEvent.photo)
+    await message.answer(
+        "📷 Отправьте фото мероприятия (или нажмите «⏭ Пропустить»):",
+        reply_markup=skip_cancel_kb(),
+    )
+
+
+@router.message(NewEvent.photo)
+async def new_event_photo(message: Message, state: FSMContext):
+    photo_file_id = None
+    if message.photo:
+        photo_file_id = message.photo[-1].file_id
+    elif message.text == BTN_SKIP:
+        photo_file_id = None
+    else:
+        await message.answer(
+            "Отправьте фото или нажмите «⏭ Пропустить».",
+            reply_markup=skip_cancel_kb(),
+        )
+        return
+
+    data = await state.get_data()
     db_exec(
-        "INSERT INTO events(title, description, created_by, created_at) "
-        "VALUES (?,?,?,?)",
+        "INSERT INTO events(title, description, photo_file_id, created_by, created_at) "
+        "VALUES (?,?,?,?,?)",
         (
             data["title"],
-            desc,
+            data.get("description", ""),
+            photo_file_id,
             message.from_user.id,
             datetime.now().isoformat(timespec="seconds"),
         ),
@@ -337,7 +406,7 @@ async def new_event_desc(message: Message, state: FSMContext):
     )
 
 
-# -------- Просмотр записавшихся (админ) --------
+# -------- Просмотр записавшихся (админ) + удаление --------
 @router.message(F.text == BTN_REGS)
 async def btn_regs(message: Message, state: FSMContext):
     await state.clear()
@@ -389,8 +458,58 @@ async def cb_regs(callback: CallbackQuery):
     for i, r in enumerate(regs, 1):
         uname = f"@{r['username']}" if r["username"] else "—"
         lines.append(f"{i}. {r['full_name']} | {r['phone']} | {uname}")
-    await callback.message.answer("\n".join(lines))
+
+    kb_buttons = [
+        [
+            InlineKeyboardButton(
+                text=f"❌ Убрать: {r['full_name']}",
+                callback_data=f"unreg:{event_id}:{r['user_id']}",
+            )
+        ]
+        for r in regs
+    ]
+    kb = InlineKeyboardMarkup(inline_keyboard=kb_buttons)
+    await callback.message.answer("\n".join(lines), reply_markup=kb)
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("unreg:"))
+async def cb_unreg(callback: CallbackQuery):
+    """Админ удаляет пользователя с мероприятия."""
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Только администратор.", show_alert=True)
+        return
+    parts = callback.data.split(":")
+    event_id = int(parts[1])
+    target_id = int(parts[2])
+
+    event = get_event(event_id)
+    if not event:
+        await callback.answer("Мероприятие не найдено.", show_alert=True)
+        return
+
+    row = db_query(
+        "SELECT full_name FROM registrations WHERE event_id=? AND user_id=?",
+        (event_id, target_id),
+    )
+    if not row:
+        await callback.answer("Запись не найдена (возможно, уже удалена).", show_alert=True)
+        return
+
+    full_name = row[0]["full_name"]
+    delete_registration(event_id, target_id)
+
+    await callback.message.answer(
+        f"❌ {full_name} удалён(а) с мероприятия «{event['title']}»."
+    )
+    try:
+        await callback.bot.send_message(
+            target_id,
+            f"⚠️ Вы были удалены с мероприятия «{event['title']}» администратором.",
+        )
+    except Exception:
+        pass
+    await callback.answer("Удалено")
 
 
 # -------- Запись (пользователь) --------
@@ -485,6 +604,52 @@ async def signup_contact_wrong(message: Message, state: FSMContext):
         f"Пожалуйста, нажмите кнопку «{BTN_SHARE_CONTACT}».",
         reply_markup=contact_kb(),
     )
+
+
+# -------- Выход с мероприятия (сам пользователь) --------
+@router.message(F.text == BTN_LEAVE)
+async def btn_leave(message: Message, state: FSMContext):
+    await state.clear()
+    rows = get_user_registrations(message.from_user.id)
+    if not rows:
+        await message.answer(
+            "Вы не записаны ни на одно мероприятие.",
+            reply_markup=main_kb(message.from_user.id),
+        )
+        return
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"❌ #{r['id']} {r['title']}",
+                    callback_data=f"leave:{r['id']}",
+                )
+            ]
+            for r in rows
+        ]
+    )
+    await message.answer(
+        "Выберите мероприятие, с которого хотите выйти:",
+        reply_markup=kb,
+    )
+
+
+@router.callback_query(F.data.startswith("leave:"))
+async def cb_leave(callback: CallbackQuery):
+    event_id = int(callback.data.split(":")[1])
+    event = get_event(event_id)
+    if not event:
+        await callback.answer("Мероприятие не найдено.", show_alert=True)
+        return
+    if not already_registered(event_id, callback.from_user.id):
+        await callback.answer("Вы не записаны на это мероприятие.", show_alert=True)
+        return
+    delete_registration(event_id, callback.from_user.id)
+    await callback.message.answer(
+        f"✅ Вы вышли с мероприятия «{event['title']}».",
+        reply_markup=main_kb(callback.from_user.id),
+    )
+    await callback.answer("Запись отменена")
 
 
 # -------- Назначение администратора --------
