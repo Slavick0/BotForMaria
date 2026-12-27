@@ -166,27 +166,26 @@ def delete_registration(event_id: int, user_id: int) -> bool:
 
 
 def delete_event(event_id: int) -> None:
-    """Удаляет мероприятие и все записи на него."""
     with closing(get_conn()) as conn:
         conn.execute("DELETE FROM registrations WHERE event_id=?", (event_id,))
         conn.execute("DELETE FROM events WHERE id=?", (event_id,))
         conn.commit()
 
 
-# ---------- КНОПКИ ----------
-BTN_EVENTS = "📅 Мероприятия"
-BTN_SIGNUP = "✍️ Записаться"
-BTN_LEAVE = "🚪 Выйти из мероприятия"
-BTN_NEW_EVENT = "➕ Создать мероприятие"
-BTN_EDIT_EVENT = "✏️ Изменить мероприятие"
-BTN_DELETE_EVENT = "🗑 Удалить мероприятие"
-BTN_REGS = "📋 Записавшиеся"
-BTN_MAKE_ADMIN = "👑 Назначить админа"
-BTN_ADMINS = "👥 Админы"
-BTN_HELP = "❓ Помощь"
-BTN_CANCEL = "❌ Отмена"
-BTN_SKIP = "⏭ Пропустить"
-BTN_SHARE_CONTACT = "📱 Поделиться контактом"
+# ---------- КНОПКИ (без эмодзи) ----------
+BTN_EVENTS = "Мероприятия"
+BTN_SIGNUP = "Записаться"
+BTN_LEAVE = "Выйти из мероприятия"
+BTN_NEW_EVENT = "Создать мероприятие"
+BTN_EDIT_EVENT = "Изменить мероприятие"
+BTN_DELETE_EVENT = "Удалить мероприятие"
+BTN_REGS = "Записавшиеся"
+BTN_MAKE_ADMIN = "Назначить админа"
+BTN_ADMINS = "Админы"
+BTN_HELP = "Помощь"
+BTN_CANCEL = "Отмена"
+BTN_SKIP = "Пропустить"
+BTN_SHARE_CONTACT = "Поделиться контактом"
 
 
 def main_kb(user_id: int) -> ReplyKeyboardMarkup:
@@ -237,7 +236,7 @@ def events_picker_kb(prefix: str) -> InlineKeyboardMarkup:
         ]
         for r in rows
     ]
-    kb.append([InlineKeyboardButton(text="⬅️ Закрыть", callback_data="cancel_inline")])
+    kb.append([InlineKeyboardButton(text="Закрыть", callback_data="cancel_inline")])
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
 
@@ -282,6 +281,36 @@ def event_card_text(event) -> str:
     return text
 
 
+def build_regs_view(event_id: int):
+    """Возвращает (event, text, keyboard_or_None) для списка записавшихся.
+
+    Нумерация всегда актуальная: 1, 2, 3...
+    """
+    event = get_event(event_id)
+    if not event:
+        return None, None, None
+    regs = get_registrations(event_id)
+    if not regs:
+        text = f"На «{event['title']}» пока никто не записался."
+        return event, text, None
+    lines = [f"Записавшиеся на «{event['title']}» ({len(regs)}):"]
+    for i, r in enumerate(regs, 1):
+        uname = f"@{r['username']}" if r["username"] else "—"
+        lines.append(f"{i}. {r['full_name']} | {r['phone']} | {uname}")
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"Убрать: {r['full_name']}",
+                    callback_data=f"unreg:{event_id}:{r['user_id']}",
+                )
+            ]
+            for r in regs
+        ]
+    )
+    return event, "\n".join(lines), kb
+
+
 # =========================================================
 #  БАЗОВЫЕ КОМАНДЫ И ОТМЕНА
 # =========================================================
@@ -294,7 +323,7 @@ async def cmd_start(message: Message, state: FSMContext):
         message.from_user.full_name,
     )
     await message.answer(
-        "👋 Привет! Выберите действие кнопками в меню ниже:",
+        "Привет! Выберите действие кнопками в меню ниже:",
         reply_markup=main_kb(message.from_user.id),
     )
 
@@ -304,7 +333,7 @@ async def cmd_start(message: Message, state: FSMContext):
 async def cmd_cancel(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
-        "❌ Действие отменено.",
+        "Действие отменено.",
         reply_markup=main_kb(message.from_user.id),
     )
 
@@ -319,27 +348,27 @@ async def cb_cancel_inline(callback: CallbackQuery):
 
 
 # =========================================================
-#  КНОПКИ МЕНЮ (регистрируются до FSM-хендлеров!)
+#  КНОПКИ МЕНЮ (регистрируются до FSM-хендлеров)
 # =========================================================
 @router.message(F.text == BTN_HELP)
 async def btn_help(message: Message, state: FSMContext):
     await state.clear()
     text = (
         "Пользуйтесь кнопками внизу экрана.\n\n"
-        "• 📅 Мероприятия — список всех мероприятий\n"
-        "• ✍️ Записаться — записаться на мероприятие\n"
-        "• 🚪 Выйти из мероприятия — отменить свою запись\n"
-        "• ❓ Помощь — эта справка\n"
+        "• Мероприятия — список всех мероприятий\n"
+        "• Записаться — записаться на мероприятие\n"
+        "• Выйти из мероприятия — отменить свою запись\n"
+        "• Помощь — эта справка\n"
     )
     if is_admin(message.from_user.id):
         text += (
             "\nДля администраторов:\n"
-            "• ➕ Создать мероприятие (можно добавить фото)\n"
-            "• ✏️ Изменить мероприятие — название, описание, фото\n"
-            "• 🗑 Удалить мероприятие — вместе со всеми записями\n"
-            "• 📋 Записавшиеся — список записавшихся и удаление\n"
-            "• 👑 Назначить админа\n"
-            "• 👥 Админы — список администраторов"
+            "• Создать мероприятие (можно добавить фото)\n"
+            "• Изменить мероприятие — название, описание, фото\n"
+            "• Удалить мероприятие — вместе со всеми записями\n"
+            "• Записавшиеся — список записавшихся и удаление\n"
+            "• Назначить админа\n"
+            "• Админы — список администраторов"
         )
     await message.answer(text, reply_markup=main_kb(message.from_user.id))
 
@@ -374,7 +403,7 @@ async def btn_admins(message: Message, state: FSMContext):
     await state.clear()
     if not is_admin(message.from_user.id):
         await message.answer(
-            "⛔ Только администратор может просматривать список админов.",
+            "Только администратор может просматривать список админов.",
             reply_markup=main_kb(message.from_user.id),
         )
         return
@@ -387,7 +416,7 @@ async def btn_admins(message: Message, state: FSMContext):
             reply_markup=main_kb(message.from_user.id),
         )
         return
-    lines = ["👑 Администраторы:"]
+    lines = ["Администраторы:"]
     for r in rows:
         uname = f"@{r['username']}" if r["username"] else "—"
         lines.append(f"• {r['full_name']} ({uname}, id={r['user_id']})")
@@ -400,12 +429,12 @@ async def btn_new_event(message: Message, state: FSMContext):
     await state.clear()
     if not is_admin(message.from_user.id):
         await message.answer(
-            "⛔ Только администратор может создавать мероприятия.",
+            "Только администратор может создавать мероприятия.",
             reply_markup=main_kb(message.from_user.id),
         )
         return
     await state.set_state(NewEvent.title)
-    await message.answer("📝 Введите название мероприятия:", reply_markup=cancel_kb())
+    await message.answer("Введите название мероприятия:", reply_markup=cancel_kb())
 
 
 @router.message(NewEvent.title)
@@ -420,7 +449,7 @@ async def new_event_title(message: Message, state: FSMContext):
     await state.update_data(title=title)
     await state.set_state(NewEvent.description)
     await message.answer(
-        "📄 Введите описание (или нажмите «⏭ Пропустить»):",
+        "Введите описание (или нажмите «Пропустить»):",
         reply_markup=skip_cancel_kb(),
     )
 
@@ -431,7 +460,7 @@ async def new_event_desc(message: Message, state: FSMContext):
     await state.update_data(description=desc)
     await state.set_state(NewEvent.photo)
     await message.answer(
-        "📷 Отправьте фото мероприятия (или нажмите «⏭ Пропустить»):",
+        "Отправьте фото мероприятия (или нажмите «Пропустить»):",
         reply_markup=skip_cancel_kb(),
     )
 
@@ -445,7 +474,7 @@ async def new_event_photo(message: Message, state: FSMContext):
         photo_file_id = None
     else:
         await message.answer(
-            "Отправьте фото или нажмите «⏭ Пропустить».",
+            "Отправьте фото или нажмите «Пропустить».",
             reply_markup=skip_cancel_kb(),
         )
         return
@@ -464,7 +493,7 @@ async def new_event_photo(message: Message, state: FSMContext):
     )
     await state.clear()
     await message.answer(
-        f"✅ Мероприятие «{data['title']}» создано!\n\n"
+        f"Мероприятие «{data['title']}» создано!\n\n"
         f"Посмотреть список — кнопка «{BTN_EVENTS}».",
         reply_markup=main_kb(message.from_user.id),
     )
@@ -476,7 +505,7 @@ async def btn_edit_event(message: Message, state: FSMContext):
     await state.clear()
     if not is_admin(message.from_user.id):
         await message.answer(
-            "⛔ Только администратор может изменять мероприятия.",
+            "Только администратор может изменять мероприятия.",
             reply_markup=main_kb(message.from_user.id),
         )
         return
@@ -496,7 +525,7 @@ async def btn_edit_event(message: Message, state: FSMContext):
 @router.callback_query(F.data.startswith("edit_event:"))
 async def cb_edit_event(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Только администратор.", show_alert=True)
+        await callback.answer("Только администратор.", show_alert=True)
         return
     event_id = int(callback.data.split(":")[1])
     event = get_event(event_id)
@@ -509,14 +538,14 @@ async def cb_edit_event(callback: CallbackQuery):
     photo_status = "есть" if event["photo_file_id"] else "нет"
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="✏️ Изменить название", callback_data=f"edit_title:{event_id}")],
-            [InlineKeyboardButton(text="📄 Изменить описание", callback_data=f"edit_desc:{event_id}")],
-            [InlineKeyboardButton(text="📷 Изменить фото", callback_data=f"edit_photo:{event_id}")],
-            [InlineKeyboardButton(text="⬅️ Закрыть", callback_data="cancel_inline")],
+            [InlineKeyboardButton(text="Изменить название", callback_data=f"edit_title:{event_id}")],
+            [InlineKeyboardButton(text="Изменить описание", callback_data=f"edit_desc:{event_id}")],
+            [InlineKeyboardButton(text="Изменить фото", callback_data=f"edit_photo:{event_id}")],
+            [InlineKeyboardButton(text="Закрыть", callback_data="cancel_inline")],
         ]
     )
     await callback.message.answer(
-        f"✏️ Редактирование «{event['title']}»\n\n"
+        f"Редактирование «{event['title']}»\n\n"
         f"Описание: {desc_preview}\n"
         f"Фото: {photo_status}",
         reply_markup=kb,
@@ -527,7 +556,7 @@ async def cb_edit_event(callback: CallbackQuery):
 @router.callback_query(F.data.startswith("edit_title:"))
 async def cb_edit_title(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Только администратор.", show_alert=True)
+        await callback.answer("Только администратор.", show_alert=True)
         return
     event_id = int(callback.data.split(":")[1])
     event = get_event(event_id)
@@ -556,7 +585,7 @@ async def edit_title_save(message: Message, state: FSMContext):
     db_exec("UPDATE events SET title=? WHERE id=?", (title, data["event_id"]))
     await state.clear()
     await message.answer(
-        f"✅ Название изменено на «{title}».",
+        f"Название изменено на «{title}».",
         reply_markup=main_kb(message.from_user.id),
     )
 
@@ -564,7 +593,7 @@ async def edit_title_save(message: Message, state: FSMContext):
 @router.callback_query(F.data.startswith("edit_desc:"))
 async def cb_edit_desc(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Только администратор.", show_alert=True)
+        await callback.answer("Только администратор.", show_alert=True)
         return
     event_id = int(callback.data.split(":")[1])
     event = get_event(event_id)
@@ -578,7 +607,7 @@ async def cb_edit_desc(callback: CallbackQuery, state: FSMContext):
         current = current[:200] + "…"
     await callback.message.answer(
         f"Введите новое описание (текущее: {current}).\n"
-        f"Или «⏭ Пропустить», чтобы очистить описание.",
+        f"Или «Пропустить», чтобы очистить описание.",
         reply_markup=skip_cancel_kb(),
     )
     await callback.answer()
@@ -590,14 +619,14 @@ async def edit_desc_save(message: Message, state: FSMContext):
     desc = "" if message.text == BTN_SKIP else (message.text or "").strip()
     db_exec("UPDATE events SET description=? WHERE id=?", (desc, data["event_id"]))
     await state.clear()
-    msg = "✅ Описание обновлено." if desc else "✅ Описание очищено."
+    msg = "Описание обновлено." if desc else "Описание очищено."
     await message.answer(msg, reply_markup=main_kb(message.from_user.id))
 
 
 @router.callback_query(F.data.startswith("edit_photo:"))
 async def cb_edit_photo(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Только администратор.", show_alert=True)
+        await callback.answer("Только администратор.", show_alert=True)
         return
     event_id = int(callback.data.split(":")[1])
     event = get_event(event_id)
@@ -608,7 +637,7 @@ async def cb_edit_photo(callback: CallbackQuery, state: FSMContext):
     await state.set_state(EditEvent.photo)
     await callback.message.answer(
         "Отправьте новое фото.\n"
-        "Или «⏭ Пропустить», чтобы удалить текущее фото.",
+        "Или «Пропустить», чтобы удалить текущее фото.",
         reply_markup=skip_cancel_kb(),
     )
     await callback.answer()
@@ -623,7 +652,7 @@ async def edit_photo_save(message: Message, state: FSMContext):
         photo_file_id = None
     else:
         await message.answer(
-            "Отправьте фото или нажмите «⏭ Пропустить».",
+            "Отправьте фото или нажмите «Пропустить».",
             reply_markup=skip_cancel_kb(),
         )
         return
@@ -632,7 +661,7 @@ async def edit_photo_save(message: Message, state: FSMContext):
         (photo_file_id, data["event_id"]),
     )
     await state.clear()
-    msg = "✅ Фото обновлено." if photo_file_id else "✅ Фото удалено."
+    msg = "Фото обновлено." if photo_file_id else "Фото удалено."
     await message.answer(msg, reply_markup=main_kb(message.from_user.id))
 
 
@@ -642,7 +671,7 @@ async def btn_delete_event(message: Message, state: FSMContext):
     await state.clear()
     if not is_admin(message.from_user.id):
         await message.answer(
-            "⛔ Только администратор может удалять мероприятия.",
+            "Только администратор может удалять мероприятия.",
             reply_markup=main_kb(message.from_user.id),
         )
         return
@@ -662,7 +691,7 @@ async def btn_delete_event(message: Message, state: FSMContext):
 @router.callback_query(F.data.startswith("del_event:"))
 async def cb_del_event(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Только администратор.", show_alert=True)
+        await callback.answer("Только администратор.", show_alert=True)
         return
     event_id = int(callback.data.split(":")[1])
     event = get_event(event_id)
@@ -674,17 +703,17 @@ async def cb_del_event(callback: CallbackQuery):
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🗑 Да, удалить",
+                    text="Да, удалить",
                     callback_data=f"del_confirm:{event_id}",
                 ),
-                InlineKeyboardButton(text="⬅️ Отмена", callback_data="cancel_inline"),
+                InlineKeyboardButton(text="Отмена", callback_data="cancel_inline"),
             ]
         ]
     )
     await callback.message.answer(
-        f"🗑 Удалить мероприятие «{event['title']}»?\n"
+        f"Удалить мероприятие «{event['title']}»?\n"
         f"Записей на нём: {cnt}.\n\n"
-        f"⚠️ Это действие необратимо — все записи также будут удалены.",
+        f"Это действие необратимо — все записи также будут удалены.",
         reply_markup=kb,
     )
     await callback.answer()
@@ -693,7 +722,7 @@ async def cb_del_event(callback: CallbackQuery):
 @router.callback_query(F.data.startswith("del_confirm:"))
 async def cb_del_confirm(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Только администратор.", show_alert=True)
+        await callback.answer("Только администратор.", show_alert=True)
         return
     event_id = int(callback.data.split(":")[1])
     event = get_event(event_id)
@@ -707,7 +736,7 @@ async def cb_del_confirm(callback: CallbackQuery):
     except Exception:
         pass
     await callback.message.answer(
-        f"✅ Мероприятие «{title}» удалено вместе со всеми записями.",
+        f"Мероприятие «{title}» удалено вместе со всеми записями.",
         reply_markup=main_kb(callback.from_user.id),
     )
     await callback.answer("Удалено")
@@ -719,7 +748,7 @@ async def btn_regs(message: Message, state: FSMContext):
     await state.clear()
     if not is_admin(message.from_user.id):
         await message.answer(
-            "⛔ Только администратор может просматривать записавшихся.",
+            "Только администратор может просматривать записавшихся.",
             reply_markup=main_kb(message.from_user.id),
         )
         return
@@ -747,43 +776,21 @@ async def btn_regs(message: Message, state: FSMContext):
 @router.callback_query(F.data.startswith("regs:"))
 async def cb_regs(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Только администратор.", show_alert=True)
+        await callback.answer("Только администратор.", show_alert=True)
         return
     event_id = int(callback.data.split(":")[1])
-    event = get_event(event_id)
-    if not event:
+    event, text, kb = build_regs_view(event_id)
+    if event is None:
         await callback.answer("Мероприятие не найдено.", show_alert=True)
         return
-    regs = get_registrations(event_id)
-    if not regs:
-        await callback.message.answer(
-            f"На «{event['title']}» пока никто не записался."
-        )
-        await callback.answer()
-        return
-    lines = [f"📋 Записавшиеся на «{event['title']}» ({len(regs)}):"]
-    for i, r in enumerate(regs, 1):
-        uname = f"@{r['username']}" if r["username"] else "—"
-        lines.append(f"{i}. {r['full_name']} | {r['phone']} | {uname}")
-
-    kb_buttons = [
-        [
-            InlineKeyboardButton(
-                text=f"❌ Убрать: {r['full_name']}",
-                callback_data=f"unreg:{event_id}:{r['user_id']}",
-            )
-        ]
-        for r in regs
-    ]
-    kb = InlineKeyboardMarkup(inline_keyboard=kb_buttons)
-    await callback.message.answer("\n".join(lines), reply_markup=kb)
+    await callback.message.answer(text, reply_markup=kb)
     await callback.answer()
 
 
 @router.callback_query(F.data.startswith("unreg:"))
 async def cb_unreg(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Только администратор.", show_alert=True)
+        await callback.answer("Только администратор.", show_alert=True)
         return
     parts = callback.data.split(":")
     event_id = int(parts[1])
@@ -805,17 +812,26 @@ async def cb_unreg(callback: CallbackQuery):
     full_name = row[0]["full_name"]
     delete_registration(event_id, target_id)
 
-    await callback.message.answer(
-        f"❌ {full_name} удалён(а) с мероприятия «{event['title']}»."
-    )
+    # Перерисовываем список на месте: нумерация и кнопки обновляются
+    _, new_text, new_kb = build_regs_view(event_id)
+    try:
+        await callback.message.edit_text(new_text, reply_markup=new_kb)
+    except Exception:
+        # На случай, если сообщение не изменилось или уже недоступно
+        try:
+            await callback.message.answer(new_text, reply_markup=new_kb)
+        except Exception:
+            pass
+
+    # Уведомление удалённому пользователю
     try:
         await callback.bot.send_message(
             target_id,
-            f"⚠️ Вы были удалены с мероприятия «{event['title']}» администратором.",
+            f"Вы были удалены с мероприятия «{event['title']}» администратором.",
         )
     except Exception:
         pass
-    await callback.answer("Удалено")
+    await callback.answer(f"Удалено: {full_name}")
 
 
 # -------- Запись (пользователь) --------
@@ -831,7 +847,7 @@ async def btn_signup(message: Message, state: FSMContext):
         return
     kb_buttons = []
     for r in rows:
-        mark = "✅ " if already_registered(r["id"], message.from_user.id) else ""
+        mark = "[записан] " if already_registered(r["id"], message.from_user.id) else ""
         kb_buttons.append(
             [
                 InlineKeyboardButton(
@@ -897,7 +913,7 @@ async def signup_contact(message: Message, state: FSMContext):
     )
     await state.clear()
     await message.answer(
-        f"✅ Вы записаны на «{data['event_title']}»!\n\n"
+        f"Вы записаны на «{data['event_title']}»!\n\n"
         f"ФИО: {data['full_name']}\n"
         f"Телефон: {message.contact.phone_number}",
         reply_markup=main_kb(message.from_user.id),
@@ -927,7 +943,7 @@ async def btn_leave(message: Message, state: FSMContext):
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text=f"❌ #{r['id']} {r['title']}",
+                    text=f"#{r['id']} {r['title']}",
                     callback_data=f"leave:{r['id']}",
                 )
             ]
@@ -951,8 +967,12 @@ async def cb_leave(callback: CallbackQuery):
         await callback.answer("Вы не записаны на это мероприятие.", show_alert=True)
         return
     delete_registration(event_id, callback.from_user.id)
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
     await callback.message.answer(
-        f"✅ Вы вышли с мероприятия «{event['title']}».",
+        f"Вы вышли с мероприятия «{event['title']}».",
         reply_markup=main_kb(callback.from_user.id),
     )
     await callback.answer("Запись отменена")
@@ -964,13 +984,13 @@ async def btn_make_admin(message: Message, state: FSMContext):
     await state.clear()
     if not is_admin(message.from_user.id):
         await message.answer(
-            "⛔ Только администратор может назначать администраторов.",
+            "Только администратор может назначать администраторов.",
             reply_markup=main_kb(message.from_user.id),
         )
         return
     await state.set_state(MakeAdmin.target)
     await message.answer(
-        "👑 Отправьте user_id нового администратора (число), "
+        "Отправьте user_id нового администратора (число), "
         "либо ответьте на сообщение пользователя.",
         reply_markup=cancel_kb(),
     )
@@ -993,7 +1013,7 @@ async def make_admin_target(message: Message, state: FSMContext):
         target_id = int(message.text.strip())
     else:
         await message.answer(
-            "❌ Не понял. Отправьте числовой user_id или ответьте "
+            "Не понял. Отправьте числовой user_id или ответьте "
             "на сообщение пользователя.",
             reply_markup=cancel_kb(),
         )
@@ -1023,7 +1043,7 @@ async def make_admin_target(message: Message, state: FSMContext):
         conn.commit()
     await state.clear()
     await message.answer(
-        f"✅ Пользователь {target_id} теперь администратор.",
+        f"Пользователь {target_id} теперь администратор.",
         reply_markup=main_kb(message.from_user.id),
     )
 
@@ -1033,11 +1053,11 @@ async def make_admin_target(message: Message, state: FSMContext):
 # =========================================================
 async def set_bot_status(bot: Bot, working: bool) -> None:
     if working:
-        desc = "✅ Бот работает"
-        short = "✅ Работает"
+        desc = "Бот работает"
+        short = "Работает"
     else:
-        desc = "❌ Бот не работает (перезапуск)"
-        short = "❌ Не работает"
+        desc = "Бот не работает (перезапуск)"
+        short = "Не работает"
     try:
         await bot.set_my_description(description=desc)
         await bot.set_my_short_description(short_description=short)
