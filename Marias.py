@@ -19,14 +19,23 @@ from aiogram.types import (
 )
 
 import os
+
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = 5670187843
-DB_PATH = "bot.db"
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, "bot.db")
 
 
+# =========================================================
+#  БАЗА ДАННЫХ
+# =========================================================
 def get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")      # параллельное чтение + запись
+    conn.execute("PRAGMA synchronous=NORMAL")    # быстрее, безопасно для бота
+    conn.execute("PRAGMA busy_timeout=5000")     # ждать блокировку до 5 сек
     return conn
 
 
@@ -70,6 +79,10 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 UNIQUE(event_id, user_id)
             );
+
+            CREATE INDEX IF NOT EXISTS idx_reg_event ON registrations(event_id);
+            CREATE INDEX IF NOT EXISTS idx_reg_user  ON registrations(user_id);
+            CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at);
             """
         )
         # Миграция для старых БД: добавляем колонку photo_file_id
@@ -106,6 +119,15 @@ def is_admin(user_id: int) -> bool:
 
 def get_events():
     return db_query("SELECT * FROM events ORDER BY id DESC")
+
+
+def get_events_with_counts():
+    """Список мероприятий с числом записавшихся — один запрос вместо N+1."""
+    return db_query(
+        "SELECT e.*, COUNT(r.id) AS reg_count "
+        "FROM events e LEFT JOIN registrations r ON r.event_id = e.id "
+        "GROUP BY e.id ORDER BY e.id DESC"
+    )
 
 
 def get_event(event_id: int):
@@ -217,7 +239,12 @@ router = Router()
 
 def event_card_text(event) -> str:
     """Текст карточки мероприятия (для текста или подписи к фото)."""
-    cnt = len(get_registrations(event["id"]))
+    # reg_count приходит из get_events_with_counts(); иначе считаем вручную
+    try:
+        cnt = event["reg_count"]
+    except (KeyError, IndexError):
+        cnt = len(get_registrations(event["id"]))
+
     lines = [f"#{event['id']} — {event['title']}"]
     if event["description"]:
         lines.append(event["description"])
@@ -283,7 +310,7 @@ async def btn_help(message: Message, state: FSMContext):
 @router.message(F.text == BTN_EVENTS)
 async def btn_events(message: Message, state: FSMContext):
     await state.clear()
-    rows = get_events()
+    rows = get_events_with_counts()
     if not rows:
         await message.answer(
             "Мероприятий пока нет.",
@@ -722,6 +749,26 @@ async def make_admin_target(message: Message, state: FSMContext):
     )
 
 
+# =========================================================
+#  СТАТУС БОТА В ОПИСАНИИ (работает / не работает)
+# =========================================================
+async def set_bot_status(bot: Bot, working: bool) -> None:
+    """Меняет описание бота (Bio) в Telegram."""
+    if working:
+        desc = "✅ Бот работает"
+        short = "✅ Работает"
+    else:
+        desc = "❌ Бот не работает (перезапуск)"
+        short = "❌ Не работает"
+
+    try:
+        await bot.set_my_description(description=desc)
+        await bot.set_my_short_description(short_description=short)
+    except Exception as e:
+        # Не критично: если не удалось обновить описание — просто логируем
+        print(f"Не удалось обновить описание: {e}")
+
+
 # ---------- ЗАПУСК ----------
 async def main():
     init_db()
@@ -729,8 +776,18 @@ async def main():
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
     await bot.delete_webhook(drop_pending_updates=True)
+
+    # При старте — описание "работает"
+    await set_bot_status(bot, working=True)
     print("Бот запущен...")
-    await dp.start_polling(bot)
+
+    try:
+        await dp.start_polling(bot)
+    finally:
+        # При завершении (SIGTERM от timeout) — описание "не работает"
+        await set_bot_status(bot, working=False)
+        await bot.session.close()
+        print("Бот остановлен.")
 
 
 if __name__ == "__main__":
