@@ -1,30 +1,62 @@
 name: Run Bot
+
 on:
   workflow_dispatch:
   schedule:
     - cron: '55 */6 * * *'
+
+permissions:
+  contents: write
+
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install -r requirements.txt
+
+      - name: Install deps
+        run: pip install -r requirements.txt
 
       - name: Run bot
-        run: timeout 21300 python Marias.py || true
+        run: timeout 21300 python Marias.py
+        continue-on-error: true
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
 
-      - name: Save database
+      - name: Checkpoint DB
         if: always()
         run: |
-          git config user.name  "bot"
-          git config user.email "bot@users.noreply.github.com"
-          git add bot.db bot.db-wal bot.db-shm 2>/dev/null || true
-          git diff --cached --quiet || git commit -m "update db [skip ci]"
-          git push || true
+          echo "=== Files in repo ==="
+          ls -la
+          if [ -f bot.db ]; then
+            echo "=== bot.db before checkpoint ==="
+            ls -la bot.db*
+            sqlite3 bot.db "PRAGMA wal_checkpoint(TRUNCATE);" || true
+            echo "=== bot.db after checkpoint ==="
+            ls -la bot.db*
+          else
+            echo "ERROR: bot.db not found!"
+            exit 1
+          fi
+
+      - name: Save database to git
+        if: always()
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          rm -f bot.db-wal bot.db-shm
+          git add -f bot.db
+          if git diff --cached --quiet; then
+            echo "bot.db не изменилась — коммитить нечего"
+          else
+            git commit -m "update bot.db [skip ci]"
+            git push
+            echo "bot.db сохранена в git"
+          fi
